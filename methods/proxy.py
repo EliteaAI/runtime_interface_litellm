@@ -443,10 +443,15 @@ class Method:  # pylint: disable=E1101,R0903,W0201
             vault_client = VaultClient(project_id)
             project_secrets = vault_client.get_secrets()
             #
-            if "project_llm_key" not in project_secrets:
-                return "Error", 400
-            #
-            llm_key = project_secrets["project_llm_key"]
+            llm_key = project_secrets.get("project_llm_key")
+            if not llm_key:
+                log.error("Project %s has no project_llm_key in vault", project_id)
+                return (
+                    f"LLM key (project_llm_key) is missing for project {project_id}. "
+                    "Ask an administrator to run the seed_llm_keys task "
+                    f"with project_ids={project_id}.",
+                    400,
+                )
             # Signed Auto bindings are checked before mapping and removed before relay.
             routing_pin = proxy_target['headers'].get('X-Elitea-Routing-Pin')
             proxy_target['headers'].remove('X-Elitea-Routing-Pin')

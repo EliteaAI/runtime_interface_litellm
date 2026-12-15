@@ -28,7 +28,9 @@ def _stub_pylon_and_tools():
     #
     tools_stub = types.ModuleType("tools")
     tools_stub.context = types.SimpleNamespace()
-    tools_stub.VaultClient = lambda *a, **kw: types.SimpleNamespace(update_secrets=lambda **kw2: None)
+    tools_stub.VaultClient = lambda *a, **kw: types.SimpleNamespace(
+        update_secrets=lambda **kw2: None, get_secrets=lambda: {},
+    )
     #
     for name, mod in [
         ("pylon", pylon), ("pylon.core", pylon_core), ("pylon.core.tools", pylon_tools),
@@ -123,6 +125,10 @@ class TestMakeProjectEntitiesOptsIn(unittest.TestCase):
             service_node=types.SimpleNamespace(call=fake_calls),
             get_public_project_id=lambda: 1,
         )
+        for name in ("find_project_team", "ensure_project_llm_key",
+                     "_create_project_team", "_delete_project_keys"):
+            method = getattr(project_entities.Method, name)
+            setattr(double, name, method.__get__(double))
         return double, fake_calls
 
     def test_team_new_is_followed_by_team_update_with_allow_client_tags(self):
