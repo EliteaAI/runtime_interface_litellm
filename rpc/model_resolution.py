@@ -17,7 +17,6 @@
 
 """ RPC: resolve LiteLLM model key and API key for a given project/model/section. """
 
-from pylon.core.tools import log  # pylint: disable=E0611,E0401,W0611
 from pylon.core.tools import web  # pylint: disable=E0611,E0401,W0611
 
 from tools import context, VaultClient  # pylint: disable=E0401
@@ -52,10 +51,6 @@ class RPC:  # pylint: disable=E1101,R0903,W0201
                 break
 
         project_llm_key = VaultClient(config_project_id).get_secrets().get("project_llm_key", "")
-        if not project_llm_key:
-            # Heal a project whose key was never stored (failed or lost on creation)
-            log.warning("Project %s has no LLM key, creating it", config_project_id)
-            project_llm_key = self.ensure_project_llm_key(config_project_id)
 
         return {
             "litellm_model": f"{config_project_id}_{model_name}",

@@ -445,18 +445,13 @@ class Method:  # pylint: disable=E1101,R0903,W0201
             #
             llm_key = project_secrets.get("project_llm_key")
             if not llm_key:
-                # Heal a project whose key was never stored (failed or lost on creation)
-                log.warning("Project %s has no LLM key, creating it", project_id)
-                try:
-                    llm_key = self.ensure_project_llm_key(project_id)
-                except:  # pylint: disable=W0702
-                    log.exception("Failed to create LLM key for project %s", project_id)
-                    return (
-                        f"LLM key is missing for project {project_id} and could not be "
-                        "created. Ask an administrator to run the seed_llm_keys task "
-                        f"with project_ids={project_id}.",
-                        400,
-                    )
+                log.error("Project %s has no project_llm_key in vault", project_id)
+                return (
+                    f"LLM key (project_llm_key) is missing for project {project_id}. "
+                    "Ask an administrator to run the seed_llm_keys task "
+                    f"with project_ids={project_id}.",
+                    400,
+                )
             # Signed Auto bindings are checked before mapping and removed before relay.
             routing_pin = proxy_target['headers'].get('X-Elitea-Routing-Pin')
             proxy_target['headers'].remove('X-Elitea-Routing-Pin')

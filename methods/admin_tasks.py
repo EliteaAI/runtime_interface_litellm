@@ -438,6 +438,14 @@ class Method:  # pylint: disable=E1101,R0903,W0201
         When scoped to project_ids, the team-with-non-prefixed-models update is
         also limited to those teams (so a scoped run never touches other teams).
 
+        A project counts as seeded only when its team exists AND its key is in
+        vault. A team without a key gets a new key; a key without a team is
+        replaced.
+
+        Large installations: an unscoped run lists every LiteLLM team and reads
+        vault once per project, one after another, so it can take a long time.
+        Prefer a scoped run (project_ids=...) to repair specific projects.
+
         Examples:
             ""                              - seed all projects, update all teams
             "dry_run"                       - log planned actions only
@@ -566,26 +574,22 @@ class Method:  # pylint: disable=E1101,R0903,W0201
                         failed_count += 1
                         continue
                     #
-                    if has_key and team_name in team_by_alias:
+                    has_team = team_name in team_by_alias
+                    #
+                    if has_key and has_team:
                         skipped_count += 1
                         continue
                     #
-                    if team_name in team_by_alias:
+                    if has_team:
                         log.info("%sCreating missing key for project %s", prefix, project_id)
                     else:
                         log.info("%sCreating team and key for project %s", prefix, project_id)
                     #
-                    if dry_run:
-                        if team_name in team_by_alias:
-                            repaired_count += 1
-                        else:
-                            created_count += 1
-                        continue
-                    #
                     try:
-                        # A key in vault without a team is stale: replace it
-                        self.ensure_project_llm_key(project_id, force=has_key)
-                        if team_name in team_by_alias:
+                        if not dry_run:
+                            # A key in vault without a team is stale: replace it
+                            self.ensure_project_llm_key(project_id, force=has_key)
+                        if has_team:
                             repaired_count += 1
                         else:
                             created_count += 1

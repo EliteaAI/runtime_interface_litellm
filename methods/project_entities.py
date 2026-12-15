@@ -17,22 +17,10 @@
 
 """ Method """
 
-import threading
-
 from pylon.core.tools import log  # pylint: disable=E0611,E0401,W0611
 from pylon.core.tools import web  # pylint: disable=E0611,E0401,W0611
 
 from tools import VaultClient  # pylint: disable=E0401
-
-
-_PROJECT_KEY_LOCKS = {}
-_PROJECT_KEY_LOCKS_GUARD = threading.Lock()
-
-
-def _project_key_lock(project_id):
-    """One lock per project, so two callers healing the same project don't mint two keys."""
-    with _PROJECT_KEY_LOCKS_GUARD:
-        return _PROJECT_KEY_LOCKS.setdefault(int(project_id), threading.Lock())
 
 
 class Method:  # pylint: disable=E1101,R0903,W0201
@@ -49,10 +37,9 @@ class Method:  # pylint: disable=E1101,R0903,W0201
     def find_project_team(self, project_id):
         """Return the LiteLLM team of the project, or None.
 
-        Looks the team up by its alias instead of listing every team, so it stays
-        fast on installations with tens of thousands of projects. The exact alias
-        is checked here in case the filter also matches similar aliases
-        (project_1 and project_10).
+        Looks the team up by its alias instead of listing every team. LiteLLM's
+        team_alias filter is a partial match (project_1 also returns project_10,
+        project_1xxxx, ...), so the exact alias must be checked here.
         """
         team_name = f"project_{project_id}"
         teams = self.service_node.call.litellm_api_call("team_list", team_name) or []
@@ -79,37 +66,39 @@ class Method:  # pylint: disable=E1101,R0903,W0201
           Old keys with the same alias are deleted first, because LiteLLM only
           stores their hash and they can't be put back in vault.
         - Neither exists: the team is created, then the key.
+
+        Called from project creation and the seed_llm_keys admin task only,
+        never from the request path.
         """
-        with _project_key_lock(project_id):
-            vault_client = VaultClient(project_id)
-            #
-            if not force:
-                llm_key = vault_client.get_secrets().get("project_llm_key")
-                if llm_key:
-                    return llm_key
-            #
-            team = self.find_project_team(project_id)
-            #
-            if team is None:
-                log.info("Creating LLM team for project %s", project_id)
-                team = self._create_project_team(project_id)
-            else:
-                log.info(
-                    "LLM team exists but key is missing for project %s, creating key", project_id,
-                )
-                self._delete_project_keys(project_id, team["team_id"])
-            #
-            key_result = self.service_node.call.litellm_api_call(
-                "key_generate",
-                f"project_key_{project_id}", team["team_id"],
-                models=["all-team-models"],
+        vault_client = VaultClient(project_id)
+        #
+        if not force:
+            llm_key = vault_client.get_secrets().get("project_llm_key")
+            if llm_key:
+                return llm_key
+        #
+        team = self.find_project_team(project_id)
+        #
+        if team is None:
+            log.info("Creating LLM team for project %s", project_id)
+            team = self._create_project_team(project_id)
+        else:
+            log.info(
+                "LLM team exists but key is missing for project %s, creating key", project_id,
             )
-            #
-            llm_key = key_result["key"]
-            vault_client.update_secrets(add={"project_llm_key": llm_key})
-            #
-            log.info("Stored LLM key for project %s", project_id)
-            return llm_key
+            self._delete_project_keys(project_id, team["team_id"])
+        #
+        key_result = self.service_node.call.litellm_api_call(
+            "key_generate",
+            f"project_key_{project_id}", team["team_id"],
+            models=["all-team-models"],
+        )
+        #
+        llm_key = key_result["key"]
+        vault_client.update_secrets(add={"project_llm_key": llm_key})
+        #
+        log.info("Stored LLM key for project %s", project_id)
+        return llm_key
 
     def _delete_project_keys(self, project_id, team_id):
         key_name = f"project_key_{project_id}"
