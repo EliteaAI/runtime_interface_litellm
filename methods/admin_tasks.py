@@ -23,7 +23,7 @@ from pylon.core.tools import web  # pylint: disable=E0611,E0401,W0611
 
 from plugins.admin.tasks.logs import make_logger  # pylint: disable=E0401
 
-from tools import context  # pylint: disable=E0401
+from tools import context, VaultClient  # pylint: disable=E0401
 
 
 class Method:  # pylint: disable=E1101,R0903,W0201
@@ -473,12 +473,22 @@ class Method:  # pylint: disable=E1101,R0903,W0201
                 #
                 log.info("Found %d non-prefixed models", len(non_prefixed_models))
                 #
-                # Get existing teams
+                # Get existing teams. A scoped run looks up only its own teams:
+                # listing every team takes longer than the service call timeout
+                # on large installations.
                 #
-                log.info("Getting team list from LiteLLM")
-                teams = self.service_node.call.litellm_api_call(
-                    "team_list",
-                )
+                if project_ids_filter is not None:
+                    log.info("Getting teams of %d project(s) from LiteLLM", len(project_ids_filter))
+                    teams = []
+                    for pid in project_ids_filter:
+                        team = self.find_project_team(int(pid))
+                        if team is not None:
+                            teams.append(team)
+                else:
+                    log.info("Getting team list from LiteLLM")
+                    teams = self.service_node.call.litellm_api_call(
+                        "team_list",
+                    )
                 #
                 team_by_alias = {}
                 for team in teams:
@@ -486,13 +496,7 @@ class Method:  # pylint: disable=E1101,R0903,W0201
                 #
                 log.info("Found %d existing teams", len(team_by_alias))
                 #
-                # Build scope-aware team filter for the "add new models to teams" step
-                #
-                if project_ids_filter is not None:
-                    scoped_team_aliases = {f"project_{int(pid)}" for pid in project_ids_filter}
-                    teams_to_update = [t for t in teams if t.get("team_alias") in scoped_team_aliases]
-                else:
-                    teams_to_update = teams
+                teams_to_update = teams
                 #
                 # Update teams with missing non-prefixed models
                 #
@@ -542,31 +546,60 @@ class Method:  # pylint: disable=E1101,R0903,W0201
                     )
                 #
                 created_count = 0
+                repaired_count = 0
                 skipped_count = 0
+                failed_count = 0
                 #
                 for project in project_list:
                     project_id = project["id"]
                     team_name = f"project_{project_id}"
                     #
-                    if team_name in team_by_alias:
+                    # A team alone is not enough: the key can be missing from
+                    # vault when key creation failed after the team was made.
+                    #
+                    try:
+                        has_key = bool(
+                            VaultClient(project_id).get_secrets().get("project_llm_key")
+                        )
+                    except:  # pylint: disable=W0702
+                        log.exception("Failed to read vault of project %s", project_id)
+                        failed_count += 1
+                        continue
+                    #
+                    if has_key and team_name in team_by_alias:
                         skipped_count += 1
                         continue
                     #
-                    log.info("%sCreating team and key for project %s", prefix, project_id)
-                    if not dry_run:
-                        try:
-                            self.make_project_entities(project_id)
-                            created_count += 1
-                        except:  # pylint: disable=W0702
-                            log.exception(
-                                "Failed to create team/key for project %s", project_id,
-                            )
+                    if team_name in team_by_alias:
+                        log.info("%sCreating missing key for project %s", prefix, project_id)
                     else:
-                        created_count += 1
+                        log.info("%sCreating team and key for project %s", prefix, project_id)
+                    #
+                    if dry_run:
+                        if team_name in team_by_alias:
+                            repaired_count += 1
+                        else:
+                            created_count += 1
+                        continue
+                    #
+                    try:
+                        # A key in vault without a team is stale: replace it
+                        self.ensure_project_llm_key(project_id, force=has_key)
+                        if team_name in team_by_alias:
+                            repaired_count += 1
+                        else:
+                            created_count += 1
+                    except:  # pylint: disable=W0702
+                        failed_count += 1
+                        log.exception(
+                            "Failed to create team/key for project %s", project_id,
+                        )
                 #
                 log.info(
-                    "%sSeeding complete: %d created, %d already existed, %d updated with new models",
-                    prefix, created_count, skipped_count, updated_count,
+                    "%sSeeding complete: %d created, %d keys repaired, %d already existed, "
+                    "%d failed, %d updated with new models",
+                    prefix, created_count, repaired_count, skipped_count,
+                    failed_count, updated_count,
                 )
             except:  # pylint: disable=W0702
                 log.exception("Got exception, stopping")
