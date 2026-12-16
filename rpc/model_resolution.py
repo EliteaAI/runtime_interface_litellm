@@ -38,7 +38,9 @@ class RPC:  # pylint: disable=E1101,R0903,W0201
         2. Fetch the LiteLLM API key from the config owner's vault.
         3. Return ``{litellm_model, project_llm_key}``.
 
-        Raises on failure — callers are responsible for handling errors.
+        Raises on failure — callers are responsible for handling errors. A missing
+        ``project_llm_key`` raises ``RuntimeError`` naming the key and the
+        ``seed_llm_keys`` task, instead of returning an empty key.
         """
         config_project_id = project_id
 
@@ -50,7 +52,14 @@ class RPC:  # pylint: disable=E1101,R0903,W0201
                 config_project_id = item["project_id"]
                 break
 
-        project_llm_key = VaultClient(config_project_id).get_secrets().get("project_llm_key", "")
+        project_llm_key = VaultClient(config_project_id).get_secrets().get("project_llm_key")
+        if not project_llm_key:
+            # An empty key reaches LiteLLM as a bare "Error", 400 (#7991); name the cause instead
+            raise RuntimeError(
+                f"LLM key (project_llm_key) is missing for project {config_project_id}. "
+                "Ask an administrator to run the seed_llm_keys task "
+                f"with project_ids={config_project_id}."
+            )
 
         return {
             "litellm_model": f"{config_project_id}_{model_name}",
