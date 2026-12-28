@@ -33,13 +33,9 @@ class Event:  # pylint: disable=E1101,R0903,W0201
     @web.event("project_created")
     def on_project_created(self, _context, _event, project, *_args, **_kwargs):
         """ Event """
-        log.info("Creating LLM key for project: %s", project)
+        log.info("Creating LLM key for project: %s", project["id"])
         #
-        project_id = project["id"]
-        #
-        self.make_project_entities(project_id)
-        #
-        log.info("Created LLM key for project: %s", project)
+        self.project_key_repairs.request(project["id"])
 
     @web.event("project_deleted")
     def on_project_deleted(self, _context, _event, project, *_args, **_kwargs):  # pylint: disable=R0914

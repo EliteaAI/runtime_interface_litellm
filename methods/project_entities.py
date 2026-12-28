@@ -17,10 +17,28 @@
 
 """ Method """
 
+import contextlib
+
 from pylon.core.tools import log  # pylint: disable=E0611,E0401,W0611
 from pylon.core.tools import web  # pylint: disable=E0611,E0401,W0611
 
 from tools import VaultClient  # pylint: disable=E0401
+
+
+class ProjectKeyError(RuntimeError):
+    """ Key setup failed; ``step`` names the call that failed """
+
+    def __init__(self, step, cause):
+        super().__init__(f"{step} failed: {type(cause).__name__}")
+        self.step = step
+
+
+@contextlib.contextmanager
+def _step(name):
+    try:
+        yield
+    except Exception as exc:
+        raise ProjectKeyError(name, exc) from exc
 
 
 class Method:  # pylint: disable=E1101,R0903,W0201
@@ -55,7 +73,7 @@ class Method:  # pylint: disable=E1101,R0903,W0201
         Safe to call again for a project that is half set up: an existing team
         is reused, and only the missing key is created.
         """
-        self.ensure_project_llm_key(project_id)
+        self.project_key_repairs.run_now(project_id)
 
     @web.method()
     def ensure_project_llm_key(self, project_id, force=False):
@@ -67,17 +85,18 @@ class Method:  # pylint: disable=E1101,R0903,W0201
           stores their hash and they can't be put back in vault.
         - Neither exists: the team is created, then the key.
 
-        Called from project creation and the seed_llm_keys admin task only,
-        never from the request path.
+        Called from the background repair and the admin tasks, never inside a request.
+        A failure raises ProjectKeyError naming the step.
         """
-        vault_client = VaultClient(project_id)
-        #
-        if not force:
+        with _step("vault_read"):
+            vault_client = VaultClient(project_id)
             llm_key = vault_client.get_secrets().get("project_llm_key")
-            if llm_key:
-                return llm_key
         #
-        team = self.find_project_team(project_id)
+        if llm_key and not force:
+            return llm_key
+        #
+        with _step("team_list"):
+            team = self.find_project_team(project_id)
         #
         if team is None:
             log.info("Creating LLM team for project %s", project_id)
@@ -86,20 +105,25 @@ class Method:  # pylint: disable=E1101,R0903,W0201
             log.info(
                 "LLM team exists but key is missing for project %s, creating key", project_id,
             )
-            self._delete_project_keys(project_id, team["team_id"])
+            with _step("key_delete"):
+                self._delete_project_keys(project_id, team["team_id"])
         #
-        key_result = self.service_node.call.litellm_api_call(
-            "key_generate",
-            f"project_key_{project_id}", team["team_id"],
-            models=["all-team-models"],
-        )
+        self._allow_client_tags(team)
         #
-        llm_key = key_result["key"]
-        vault_client.update_secrets(add={"project_llm_key": llm_key})
+        with _step("key_generate"):
+            llm_key = self.service_node.call.litellm_api_call(
+                "key_generate",
+                f"project_key_{project_id}", team["team_id"],
+                models=["all-team-models"],
+            )["key"]
+        #
+        with _step("vault_write"):
+            vault_client.update_secrets(add={"project_llm_key": llm_key})
         #
         log.info("Stored LLM key for project %s", project_id)
         return llm_key
 
+    @web.method()
     def _delete_project_keys(self, project_id, team_id):
         key_name = f"project_key_{project_id}"
         team_keys = self.service_node.call.litellm_api_call("key_list", team_id) or []
@@ -107,6 +131,20 @@ class Method:  # pylint: disable=E1101,R0903,W0201
             if team_key.get("key_alias") == key_name:
                 self.service_node.call.litellm_api_call("key_delete", team_key["token"])
 
+    @web.method()
+    def _allow_client_tags(self, team):
+        # LiteLLM >=1.83.14 drops our budget/routing tags unless the team opts in
+        metadata = team.get("metadata") or {}
+        if metadata.get("allow_client_tags"):
+            return
+        with _step("team_update"):
+            self.service_node.call.litellm_api_call(
+                "team_update",
+                team["team_id"],
+                {"metadata": {**metadata, "allow_client_tags": True}},
+            )
+
+    @web.method()
     def _create_project_team(self, project_id):
         team_name = f"project_{project_id}"
         #
@@ -128,19 +166,12 @@ class Method:  # pylint: disable=E1101,R0903,W0201
         except:  # pylint: disable=W0702
             pass
         #
-        team_result = self.service_node.call.litellm_api_call(
-            "team_new",
-            team_name,
-            models=allowed_models,
-        )
-        # Opt in to LiteLLM >=1.83.14 keeping our caller-supplied budget/routing
-        # tags; harmless no-op on older versions that don't check this key.
-        self.service_node.call.litellm_api_call(
-            "team_update",
-            team_result["team_id"],
-            {"metadata": {"allow_client_tags": True}},
-        )
-        return team_result
+        with _step("team_new"):
+            return self.service_node.call.litellm_api_call(
+                "team_new",
+                team_name,
+                models=allowed_models,
+            )
 
     @web.method()
     def delete_project_entities(self, project_id, dry_run=False):

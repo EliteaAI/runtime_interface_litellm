@@ -36,7 +36,14 @@ def _stub_pylon_and_tools():
     for name in ("info", "debug", "warning", "error", "exception"):
         setattr(log_stub, name, lambda *a, **kw: None)
     web_stub = types.ModuleType("pylon.core.tools.web")
-    web_stub.method = lambda *a, **kw: (lambda func: func)
+
+    def method(*_a, **_kw):
+        def mark(func):
+            func.registered = True
+            return func
+        return mark
+
+    web_stub.method = method
     pylon_tools.log = log_stub
     pylon_tools.web = web_stub
     tools_stub = sys.modules.get("tools") or types.ModuleType("tools")
@@ -122,9 +129,12 @@ def _module(litellm):
         get_public_project_id=lambda: 1,
         descriptor=types.SimpleNamespace(config={}),
     )
-    for name in ("find_project_team", "ensure_project_llm_key", "make_project_entities",
-                 "_create_project_team", "_delete_project_keys"):
-        setattr(double, name, getattr(project_entities.Method, name).__get__(double))
+    for name, func in vars(project_entities.Method).items():
+        if getattr(func, "registered", False):  # as pylon does: undecorated helpers are not on self
+            setattr(double, name, func.__get__(double))
+    double.project_key_repairs = types.SimpleNamespace(
+        run_now=lambda project_id, force=False: bool(double.ensure_project_llm_key(project_id, force=force)),
+    )
     double.parse_admin_task_param = lambda param: {
         "project_ids": [int(p) for p in param.split("=", 1)[1].split(",")] if param else None,
         "dry_run": False,
@@ -176,6 +186,33 @@ class TestEnsureProjectLlmKey(unittest.TestCase):
         tokens = [k["token"] for k in litellm.keys if k["team_id"] == "t-3"]
         self.assertEqual(len(tokens), 1)
         self.assertNotIn("old", tokens)
+
+    def test_half_created_team_is_opted_into_client_tags_and_keeps_its_metadata(self):
+        litellm = FakeLiteLLM(teams=[{"team_alias": "project_9", "team_id": "t-9", "metadata": {"a": 1}}])
+        _module(litellm).ensure_project_llm_key(9)
+        updates = [c for c in litellm.calls if c[0] == "team_update"]
+        self.assertEqual(updates[0][1], ("t-9", {"metadata": {"a": 1, "allow_client_tags": True}}))
+
+    def test_opted_in_team_is_not_updated_again(self):
+        litellm = FakeLiteLLM(teams=[
+            {"team_alias": "project_9", "team_id": "t-9", "metadata": {"allow_client_tags": True}}])
+        _module(litellm).ensure_project_llm_key(9)
+        self.assertEqual(litellm.count("team_update"), 0)
+
+    def test_failure_names_the_step(self):
+        for endpoint in ("team_list", "team_new", "team_update", "key_generate"):
+            litellm = FakeLiteLLM()
+            original = litellm.litellm_api_call
+
+            def call(name, *args, _fail=endpoint, _call=original, **kwargs):
+                if name == _fail:
+                    raise TimeoutError()
+                return _call(name, *args, **kwargs)
+
+            litellm.litellm_api_call = call
+            with self.assertRaises(project_entities.ProjectKeyError) as ctx:
+                _module(litellm).ensure_project_llm_key(7)
+            self.assertEqual(ctx.exception.step, endpoint)
 
     def test_similar_alias_is_not_taken_for_the_project_team(self):
         litellm = FakeLiteLLM(teams=[{"team_alias": "project_10", "team_id": "t-10"}])

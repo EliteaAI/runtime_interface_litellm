@@ -50,11 +50,16 @@ def _load_rpc():
 
 
 RPC = _load_rpc()
+REPAIRS = []
+RPC.project_key_repairs = types.SimpleNamespace(
+    request=lambda project_id: REPAIRS.append(project_id) or f"project {project_id} is being set up",
+)
 
 
 class ResolveModelMissingKeyTest(unittest.TestCase):
     def setUp(self):
         SECRETS.clear()
+        REPAIRS.clear()
         MODELS["items"] = []
 
     def test_key_present_is_returned(self):
@@ -66,9 +71,8 @@ class ResolveModelMissingKeyTest(unittest.TestCase):
     def test_missing_key_raises_clear_error(self):
         with self.assertRaises(RuntimeError) as ctx:
             RPC.litellm_resolve_model(5, "whisper", "asr")
-        self.assertIn("project_llm_key", str(ctx.exception))
-        self.assertIn("seed_llm_keys", str(ctx.exception))
-        self.assertIn("project_ids=5", str(ctx.exception))
+        self.assertIn("project 5 is being set up", str(ctx.exception))
+        self.assertEqual(REPAIRS, [5])
 
     def test_empty_key_raises(self):
         SECRETS[5] = {"project_llm_key": ""}
@@ -82,7 +86,7 @@ class ResolveModelMissingKeyTest(unittest.TestCase):
         with self.assertRaises(RuntimeError) as ctx:
             RPC.litellm_resolve_model(7, "tts-1", "tts")
         self.assertIn("project 1", str(ctx.exception))
-        self.assertIn("project_ids=1", str(ctx.exception))
+        self.assertEqual(REPAIRS, [1])
 
 
 if __name__ == "__main__":
