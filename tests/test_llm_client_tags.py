@@ -21,7 +21,14 @@ def _stub_pylon_and_tools():
         setattr(log_stub, name, lambda *a, **kw: None)
     #
     web_stub = types.ModuleType("pylon.core.tools.web")
-    web_stub.method = lambda *a, **kw: (lambda func: func)
+
+    def method(*_a, **_kw):
+        def mark(func):
+            func.registered = True
+            return func
+        return mark
+
+    web_stub.method = method
     #
     pylon_tools.log = log_stub
     pylon_tools.web = web_stub
@@ -125,10 +132,10 @@ class TestMakeProjectEntitiesOptsIn(unittest.TestCase):
             service_node=types.SimpleNamespace(call=fake_calls),
             get_public_project_id=lambda: 1,
         )
-        for name in ("find_project_team", "ensure_project_llm_key",
-                     "_create_project_team", "_delete_project_keys"):
-            method = getattr(project_entities.Method, name)
-            setattr(double, name, method.__get__(double))
+        for name, func in vars(project_entities.Method).items():
+            if getattr(func, "registered", False):  # as pylon does: undecorated helpers are not on self
+                setattr(double, name, func.__get__(double))
+        double.project_key_repairs = types.SimpleNamespace(run_now=double.ensure_project_llm_key)
         return double, fake_calls
 
     def test_team_new_is_followed_by_team_update_with_allow_client_tags(self):

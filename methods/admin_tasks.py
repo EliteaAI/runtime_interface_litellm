@@ -586,9 +586,11 @@ class Method:  # pylint: disable=E1101,R0903,W0201
                         log.info("%sCreating team and key for project %s", prefix, project_id)
                     #
                     try:
-                        if not dry_run:
-                            # A key in vault without a team is stale: replace it
-                            self.ensure_project_llm_key(project_id, force=has_key)
+                        # A key in vault without a team is stale: replace it
+                        if not dry_run and not self.project_key_repairs.run_now(project_id, force=has_key):
+                            log.info("Key setup of project %s is already running, skipped", project_id)
+                            skipped_count += 1
+                            continue
                         if has_team:
                             repaired_count += 1
                         else:

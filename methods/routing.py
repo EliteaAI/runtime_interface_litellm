@@ -129,7 +129,7 @@ class Method:
                                               project_id, settings.get('classifier'))
         key = VaultClient(project_id).get_secrets().get('project_llm_key')
         if not key:
-            return {'error': 'Auto model selection is unavailable'}, 503
+            return {'error': self.project_key_repairs.request(project_id), 'reason': None}, 422
 
         complete = self.classifier_complete(proxy_target, proxy_auth, inventory)
 
@@ -174,7 +174,7 @@ class Method:
                                               project_id, settings.get('classifier'))
         key = VaultClient(project_id).get_secrets().get('project_llm_key')
         if not key:
-            return {'error': 'Auto model selection is unavailable'}, 503
+            return {'error': self.project_key_repairs.request(project_id), 'reason': None}, 422
         try:
             result = answer_guard.guard(proxy_target['json'], project_id=project_id, user_id=user_id, settings=settings,
                                         models=models, price_snapshot=prices, signing_key=key,

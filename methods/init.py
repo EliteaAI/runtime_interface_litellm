@@ -27,6 +27,8 @@ import arbiter  # pylint: disable=E0401
 
 from tools import context, this, auth, worker_client  # pylint: disable=E0401
 
+from ..utils.project_key_repair import ProjectKeyRepairs
+
 
 class Method:  # pylint: disable=E1101,R0903,W0201
     """
@@ -42,6 +44,9 @@ class Method:  # pylint: disable=E1101,R0903,W0201
     def init(self):
         """ Init """
         self.runtime_cache = {}
+        self.project_key_repairs = ProjectKeyRepairs(
+            self.ensure_project_llm_key, auth.get_cache_redis_client,
+        )
         # Restricted Worker/Main bus; never expose source attestation over HTTP.
         worker_client.rpc_node.register(
             self.sign_routing_context, name="restricted_sign_routing_context",
@@ -205,6 +210,7 @@ class Method:  # pylint: disable=E1101,R0903,W0201
         except:  # pylint: disable=W0702
             log.exception("Failed to unregister admin tasks")
         #
+        self.project_key_repairs.stop()
         self.task_node.stop()
         self.service_node.stop()
         self.stream_node.stop()
